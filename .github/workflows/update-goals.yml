@@ -20,9 +20,13 @@ jobs:
           node-version: "24"
 
       - name: Fetch the latest goal counts
+        id: fetch
         run: node scripts/update-goals.mjs
 
+      # Runs even when the fetch step failed, so a correction made in
+      # overrides.json still reaches the site while the sources are down.
       - name: Commit if anything changed
+        if: always()
         run: |
           git config user.name  "race-to-15 bot"
           git config user.email "actions@github.com"

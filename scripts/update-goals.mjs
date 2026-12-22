@@ -3,22 +3,36 @@
  * Runs only in GitHub Actions — never in a visitor's browser, so the numbers
  * on the site can't be tampered with.
  *
- * Reads a FULL published scorer list (every scorer down to one goal) and tallies
- * the pool's 31 players against it. It does not use an API whose free tier
- * returns only the leading scorers: that silently reports everyone below the
- * cut-off as zero, which is the bug this replaced.
+ * Primary source is the Premier League's own Fantasy PL feed: it lists every
+ * player in the division with a league-goals total, needs no key, and counts
+ * league goals only. Two scraped scorer tables stand behind it as fallbacks.
+ *
+ * Whatever happens to the sources, overrides.json is always applied, so there
+ * is always a way to correct the table by hand.
  *
  * No API key needed.
  */
 import { readFile, writeFile } from "node:fs/promises";
 
 const FREEZE = new Date("2027-01-01T06:00:00Z"); // counting stops at 31 Dec; the 1 Jan run captures it
-const UA = "race-to-15 goal tracker (+https://github.com/Its-Ackarax/race-to-15)";
 
-const strip = s => s.normalize("NFD").replace(/\p{Diacritic}/gu, "")
-  .toLowerCase().replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+// Some sites refuse requests that don't look like a browser. This is the single
+// most common reason an update suddenly starts failing with 403.
+const HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "Accept-Language": "en-GB,en;q=0.9"
+};
 
-const fail = msg => { console.error("✗ " + msg); process.exit(1); };
+// Letters that aren't just an accented a-z and so survive NFD: Ødegaard would
+// otherwise strip down to "degaard" and never match.
+const LETTERS = { "ø":"o", "đ":"d", "ð":"d", "ł":"l", "ß":"ss", "æ":"ae", "œ":"oe", "þ":"th", "ı":"i" };
+
+const strip = s => String(s).toLowerCase()
+  .replace(/[øđðłßæœþı]/g, c => LETTERS[c])
+  .normalize("NFD").replace(/\p{Diacritic}/gu, "")
+  .replace(/[^a-z ]/g, " ").replace(/\s+/g, " ").trim();
+
+const fail = msg => { console.error("✗ " + msg); process.exitCode = 1; };
 
 /* ---------- turn HTML into plain lines, one element per line ---------- */
 function lines(html){
@@ -36,7 +50,18 @@ function lines(html){
     .filter(Boolean);
 }
 
-/* ---------- source 1: scorers grouped under "N goals" headings ---------- */
+/* ---------- source 1: the Premier League's own Fantasy PL feed (JSON) ---------- */
+function parseFpl(text){
+  const data = JSON.parse(text);
+  if (!Array.isArray(data.elements)) throw new Error("no elements array");
+  return data.elements.map(e => ({
+    // several spellings per player, so a roster entry can match any of them
+    names: [`${e.first_name || ""} ${e.second_name || ""}`, e.web_name, e.second_name].filter(Boolean),
+    goals: Number(e.goals_scored) || 0
+  }));
+}
+
+/* ---------- source 2: scorers grouped under "N goals" headings ---------- */
 function parseGrouped(html){
   const out = [];
   let current = null;
@@ -44,51 +69,52 @@ function parseGrouped(html){
     const heading = line.match(/^(\d{1,3})\s+goals?$/i);
     if (heading) { current = +heading[1]; continue; }
     if (current === null) continue;
-    // "Erling Haaland (Manchester City)" — a name, then the club in brackets
-    const m = line.match(/^([^()]{3,60}?)\s*\(([^()]{2,40})\)$/);
-    if (m) out.push({ name: m[1].trim(), club: m[2].trim(), goals: current });
+    const m = line.match(/^([^()]{3,60}?)\s*\(([^()]{2,40})\)$/);   // "Name (Club)"
+    if (m) out.push({ names: [m[1].trim()], goals: current });
   }
   return out;
 }
 
-/* ---------- source 2: a scorer table, goals in the "Scores" column ---------- */
+/* ---------- source 3: a scorer table, goals in the "Scores" column ---------- */
 function parseTable(html){
   const out = [];
   for (const row of lines(html)) {
     const c = row.split("\t").map(x => x.trim());
     if (c.length < 8) continue;
-    const goals = +c[c.length - 3];              // …| Matches | Scores | 11m | Ratio
+    const goals = +c[c.length - 3];            // …| Matches | Scores | 11m | Ratio
     const matches = +c[c.length - 4];
-    const name = c[3], club = c[5];
     if (!Number.isInteger(goals) || goals < 1 || goals > 80) continue;
     if (!Number.isInteger(matches)) continue;
-    if (!name || !/[a-z]/i.test(name)) continue;
-    out.push({ name, club: club || "", goals });
+    if (!c[3] || !/[a-z]/i.test(c[3])) continue;
+    out.push({ names: [c[3]], goals });
   }
   return out;
 }
 
 const SOURCES = [
+  { url: "https://fantasy.premierleague.com/api/bootstrap-static/", parse: parseFpl, label: "Fantasy Premier League" },
   { url: "https://www.11v11.com/competitions/premier-league/2027/goal-scorers/", parse: parseGrouped, label: "11v11" },
   { url: "https://www.worldfootball.net/competition/co91/england-premier-league/statistics-goals/", parse: parseTable, label: "worldfootball.net" }
 ];
 
-// Set R15_SOURCE_URL to try another page first — handy for testing a replacement
-// source without editing this file. R15_SOURCE_KIND picks the parser.
+// Try another page first without editing this file:
+//   R15_SOURCE_URL=… [R15_SOURCE_KIND=fpl|grouped|table] node scripts/update-goals.mjs
 if (process.env.R15_SOURCE_URL) {
+  const kind = process.env.R15_SOURCE_KIND || "fpl";
   SOURCES.unshift({
     url: process.env.R15_SOURCE_URL,
-    parse: process.env.R15_SOURCE_KIND === "table" ? parseTable : parseGrouped,
+    parse: kind === "table" ? parseTable : kind === "grouped" ? parseGrouped : parseFpl,
     label: "R15_SOURCE_URL"
   });
 }
 
-/* A list is only trusted if it clearly runs all the way down to one goal.
-   A truncated leaderboard is exactly what broke this before. */
+/* A list is only trusted if it clearly covers the whole division, not just the
+   leaders. A truncated leaderboard is what broke this once already. */
 function complete(list){
-  if (list.length < 40) return "only " + list.length + " scorers found";
-  if (!list.some(p => p.goals === 1)) return "no one-goal scorers in the list, so it looks truncated";
-  if (!list.some(p => p.goals >= 5)) return "no leading scorers, so the list looks wrong";
+  const scorers = list.filter(p => p.goals >= 1);
+  if (scorers.length < 40) return `only ${scorers.length} players with goals — looks truncated`;
+  if (!scorers.some(p => p.goals === 1)) return "nobody on exactly one goal — looks truncated";
+  if (!scorers.some(p => p.goals >= 5)) return "no leading scorers — looks wrong";
   return null;
 }
 
@@ -100,79 +126,90 @@ if (new Date() > FREEZE) {
 
 const here = p => new URL(p, import.meta.url);
 const { players } = JSON.parse(await readFile(here("../players.json")));
-const { overrides } = JSON.parse(await readFile(here("../overrides.json")));
+const { overrides = {} } = JSON.parse(await readFile(here("../overrides.json")));
 const previous = JSON.parse(await readFile(here("../goals.json")));
 
 let list = null, used = null;
+const tried = [];
 for (const s of SOURCES) {
   try {
-    const res = await fetch(s.url, { headers: { "User-Agent": UA, "Accept": "text/html" } });
-    if (!res.ok) { console.log(`· ${s.label} returned ${res.status}, trying the next source`); continue; }
+    const res = await fetch(s.url, { headers: HEADERS, redirect: "follow" });
+    if (!res.ok) { console.log(`· ${s.label} returned ${res.status}`); tried.push(`${s.label} ${res.status}`); continue; }
     const parsed = s.parse(await res.text());
     const bad = complete(parsed);
-    if (bad) { console.log(`· ${s.label}: ${bad}, trying the next source`); continue; }
+    if (bad) { console.log(`· ${s.label}: ${bad}`); tried.push(`${s.label} incomplete`); continue; }
     list = parsed; used = s.label;
-    console.log(`· ${s.label}: ${parsed.length} scorers read`);
+    console.log(`· ${s.label}: ${parsed.filter(p => p.goals >= 1).length} scorers read ✓`);
     break;
   } catch (err) {
-    console.log(`· ${s.label} could not be read (${err.message}), trying the next source`);
+    console.log(`· ${s.label} could not be read (${err.message})`);
+    tried.push(`${s.label} unreachable`);
   }
 }
-if (!list) fail("no source gave a complete scorer list. Nothing was written — the table is unchanged.");
 
-// Highest tally wins where a name appears more than once (a mid-season transfer
-// can list a player twice; the published total is the larger figure).
-const byName = new Map();
-for (const p of list) {
-  const k = strip(p.name);
-  if (!byName.has(k) || byName.get(k) < p.goals) byName.set(k, p.goals);
+const goals = { ...previous.goals };
+const changes = [], warnings = [];
+
+if (list) {
+  const byName = new Map();
+  for (const p of list) for (const n of p.names) {
+    const k = strip(n);
+    if (k.length < 3) continue;
+    if (!byName.has(k) || byName.get(k) < p.goals) byName.set(k, p.goals);
+  }
+
+  for (const p of players) {
+    let found = null;
+    for (const alias of [p.full, p.name, ...(p.aliases || [])]) {
+      const hit = byName.get(strip(alias));
+      if (hit !== undefined) { found = hit; break; }
+    }
+    const was = previous.goals?.[p.id] ?? 0;
+    let now = found ?? 0;   // absent from a complete list genuinely means no goals
+
+    // Had goals, now unfindable: a parse problem or a changed spelling, not a
+    // real drop to zero. Keep the old figure and say so rather than wiping it.
+    if (found === null && was >= 2) {
+      warnings.push(`${p.name} wasn't found in the ${used} list but had ${was} — kept. Check his aliases in players.json.`);
+      now = was;
+    }
+    goals[p.id] = now;
+    if (now !== was) changes.push(`${p.name}: ${was} → ${now}`);
+  }
+} else {
+  warnings.push("Automatic updates are failing — these goals were last set by hand. " + tried.join("; "));
 }
 
-const goals = {}, changes = [], warnings = [], scorers = [];
-for (const p of players) {
-  let found = null;
-  for (const alias of [p.full, p.name, ...(p.aliases || [])]) {
-    const hit = byName.get(strip(alias));
-    if (hit !== undefined) { found = hit; break; }
-  }
-  const was = previous.goals?.[p.id] ?? 0;
-  let now = found ?? 0;   // absent from a complete list genuinely means no goals
-
-  // A player who had goals and now reads zero is the signature of a bad parse or
-  // a changed name spelling. Keep the old figure and say so rather than wiping it.
-  if (found === null && was >= 2) {
-    warnings.push(`${p.name} is not on the published list but had ${was} — kept, check the spelling in players.json`);
-    now = was;
-  }
-  goals[p.id] = now;
-  if (now !== was) changes.push(`${p.name}: ${was} → ${now}`);
-  if (now > 0) scorers.push(`${p.name} ${now}`);
-}
-
-// Your manual corrections always win.
-for (const [id, v] of Object.entries(overrides || {})) {
-  if (id in goals && Number.isInteger(v)) {
-    console.log(`· override — ${id} set to ${v}`);
-    goals[id] = v;
-  }
+// Your manual corrections always win, and are applied even when every source
+// failed, so overrides.json is always a working way to fix the table.
+for (const [id, v] of Object.entries(overrides)) {
+  if (!(id in goals) || !Number.isInteger(v)) continue;
+  if (goals[id] !== v) changes.push(`${id}: ${goals[id]} → ${v} (override)`);
+  goals[id] = v;
+  console.log(`· override — ${id} set to ${v}`);
 }
 
 // Totals climb during a season. A fall means something went wrong upstream.
 const before = Object.values(previous.goals || {}).reduce((a, b) => a + b, 0);
 const after = Object.values(goals).reduce((a, b) => a + b, 0);
-if (after < before && !Object.keys(overrides || {}).length) {
-  fail(`total goals fell from ${before} to ${after}. Nothing was written — check the source by hand.`);
+if (after < before && !Object.keys(overrides).length) {
+  console.error(`✗ total goals would fall from ${before} to ${after}. Nothing written.`);
+  process.exit(1);
 }
 
 await writeFile(here("../goals.json"), JSON.stringify({
-  updated: new Date().toISOString(),
-  source: `${used} — full Premier League scorer list, 2026/27`,
+  updated: list ? new Date().toISOString() : previous.updated,
+  source: list ? `${used} — complete Premier League goal list, 2026/27` : previous.source,
   frozen: false,
+  sourceFailed: !list,
   warnings,
   goals
 }, null, 2) + "\n");
 
-console.log(`\n✓ ${after} goals across the pool (was ${before}). ${changes.length} change${changes.length === 1 ? "" : "s"}.`);
+const board = players.filter(p => goals[p.id] > 0).map(p => `${p.name} ${goals[p.id]}`);
+console.log(`\n${list ? "✓" : "!"} ${after} goals across the pool (was ${before}). ${changes.length} change${changes.length === 1 ? "" : "s"}.`);
 changes.forEach(c => console.log("  " + c));
 warnings.forEach(w => console.log("  ! " + w));
-console.log("\n  on the board: " + (scorers.join(", ") || "nobody yet"));
+console.log("\n  on the board: " + (board.join(", ") || "nobody yet"));
+
+if (!list) fail("no source gave a complete list. Any overrides were still applied; the fetched numbers are unchanged.");

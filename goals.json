@@ -1,11 +1,9 @@
 {
-  "updated": "2026-12-22T15:58:19.872Z",
+  "updated": "2026-12-22T16:03:52.598Z",
   "source": "Fantasy Premier League — complete Premier League goal list, 2026/27",
   "frozen": false,
   "sourceFailed": false,
-  "warnings": [
-    "Bruno Fernandes wasn't found in the Fantasy Premier League list but had 7 — kept. Check his aliases in players.json."
-  ],
+  "warnings": [],
   "goals": {
     "bruno": 7,
     "saka": 3,
@@ -40,7 +38,7 @@
     "gabriel": 2
   },
   "assists": {
-    "bruno": 0,
+    "bruno": 4,
     "saka": 0,
     "lefee": 1,
     "watkins": 0,
@@ -73,7 +71,7 @@
     "gabriel": 1
   },
   "minutes": {
-    "bruno": 0,
+    "bruno": 1350,
     "saka": 596,
     "lefee": 1021,
     "watkins": 0,

@@ -168,18 +168,41 @@ if (list) {
     if (!seen || seen.goals < p.goals) byName.set(k, p);
   }
 
+  // surname -> the players who have it, for the last-resort match below
+  const bySurname = new Map();
+  for (const p of list) for (const n of p.names) {
+    const parts = strip(n).split(" ");
+    if (parts.length < 2) continue;
+    const last = parts[parts.length - 1];
+    if (last.length < 3) continue;
+    if (!bySurname.has(last)) bySurname.set(last, new Set());
+    bySurname.get(last).add(p);
+  }
+
   for (const p of players) {
-    let found = null;
+    let found = null, how = "name";
     for (const alias of [p.full, p.name, ...(p.aliases || [])]) {
       const hit = byName.get(strip(alias));
       if (hit !== undefined) { found = hit; break; }
+    }
+    // Sources spell long names differently (FPL files Bruno Fernandes under
+    // "Borges Fernandes"). Match on surname alone, but only when it is unique
+    // in the division, so it can never attach to the wrong player.
+    if (!found) {
+      const parts = strip(p.full).split(" ");
+      const candidates = bySurname.get(parts[parts.length - 1]);
+      if (candidates && candidates.size === 1) {
+        found = [...candidates][0];
+        how = "surname";
+        console.log(`· ${p.name} matched on surname alone — add "${strip([...candidates][0].names[0])}" to his aliases`);
+      }
     }
     const was = previous.goals?.[p.id] ?? 0;
     let now = found ? found.goals : 0;   // absent from a complete list genuinely means no goals
 
     // Had goals, now unfindable: a parse problem or a changed spelling, not a
     // real drop to zero. Keep the old figure and say so rather than wiping it.
-    if (!found && was >= 2) {
+    if (!found && was >= 1) {
       warnings.push(`${p.name} wasn't found in the ${used} list but had ${was} — kept. Check his aliases in players.json.`);
       now = was;
     }

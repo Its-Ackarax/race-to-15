@@ -57,7 +57,9 @@ function parseFpl(text){
   return data.elements.map(e => ({
     // several spellings per player, so a roster entry can match any of them
     names: [`${e.first_name || ""} ${e.second_name || ""}`, e.web_name, e.second_name].filter(Boolean),
-    goals: Number(e.goals_scored) || 0
+    goals: Number(e.goals_scored) || 0,
+    assists: Number(e.assists) || 0,
+    minutes: Number(e.minutes) || 0
   }));
 }
 
@@ -91,10 +93,13 @@ function parseTable(html){
   return out;
 }
 
+// `stats` says which figures a source can supply. The scraped scorer tables
+// carry goals only, so they leave the tiebreak figures untouched rather than
+// zeroing them.
 const SOURCES = [
-  { url: "https://fantasy.premierleague.com/api/bootstrap-static/", parse: parseFpl, label: "Fantasy Premier League" },
-  { url: "https://www.11v11.com/competitions/premier-league/2027/goal-scorers/", parse: parseGrouped, label: "11v11" },
-  { url: "https://www.worldfootball.net/competition/co91/england-premier-league/statistics-goals/", parse: parseTable, label: "worldfootball.net" }
+  { url: "https://fantasy.premierleague.com/api/bootstrap-static/", parse: parseFpl, label: "Fantasy Premier League", stats: ["goals", "assists", "minutes"] },
+  { url: "https://www.11v11.com/competitions/premier-league/2027/goal-scorers/", parse: parseGrouped, label: "11v11", stats: ["goals"] },
+  { url: "https://www.worldfootball.net/competition/co91/england-premier-league/statistics-goals/", parse: parseTable, label: "worldfootball.net", stats: ["goals"] }
 ];
 
 // Try another page first without editing this file:
@@ -104,7 +109,8 @@ if (process.env.R15_SOURCE_URL) {
   SOURCES.unshift({
     url: process.env.R15_SOURCE_URL,
     parse: kind === "table" ? parseTable : kind === "grouped" ? parseGrouped : parseFpl,
-    label: "R15_SOURCE_URL"
+    label: "R15_SOURCE_URL",
+    stats: kind === "fpl" || !process.env.R15_SOURCE_KIND ? ["goals", "assists", "minutes"] : ["goals"]
   });
 }
 
@@ -129,7 +135,7 @@ const { players } = JSON.parse(await readFile(here("../players.json")));
 const { overrides = {} } = JSON.parse(await readFile(here("../overrides.json")));
 const previous = JSON.parse(await readFile(here("../goals.json")));
 
-let list = null, used = null;
+let list = null, used = null, supplies = ["goals"];
 const tried = [];
 for (const s of SOURCES) {
   try {
@@ -138,7 +144,7 @@ for (const s of SOURCES) {
     const parsed = s.parse(await res.text());
     const bad = complete(parsed);
     if (bad) { console.log(`· ${s.label}: ${bad}`); tried.push(`${s.label} incomplete`); continue; }
-    list = parsed; used = s.label;
+    list = parsed; used = s.label; supplies = s.stats;
     console.log(`· ${s.label}: ${parsed.filter(p => p.goals >= 1).length} scorers read ✓`);
     break;
   } catch (err) {
@@ -148,14 +154,18 @@ for (const s of SOURCES) {
 }
 
 const goals = { ...previous.goals };
+const assists = { ...(previous.assists || {}) };
+const minutes = { ...(previous.minutes || {}) };
 const changes = [], warnings = [];
 
 if (list) {
+  // One lookup per spelling, keeping the best record found for each.
   const byName = new Map();
   for (const p of list) for (const n of p.names) {
     const k = strip(n);
     if (k.length < 3) continue;
-    if (!byName.has(k) || byName.get(k) < p.goals) byName.set(k, p.goals);
+    const seen = byName.get(k);
+    if (!seen || seen.goals < p.goals) byName.set(k, p);
   }
 
   for (const p of players) {
@@ -165,17 +175,26 @@ if (list) {
       if (hit !== undefined) { found = hit; break; }
     }
     const was = previous.goals?.[p.id] ?? 0;
-    let now = found ?? 0;   // absent from a complete list genuinely means no goals
+    let now = found ? found.goals : 0;   // absent from a complete list genuinely means no goals
 
     // Had goals, now unfindable: a parse problem or a changed spelling, not a
     // real drop to zero. Keep the old figure and say so rather than wiping it.
-    if (found === null && was >= 2) {
+    if (!found && was >= 2) {
       warnings.push(`${p.name} wasn't found in the ${used} list but had ${was} — kept. Check his aliases in players.json.`);
       now = was;
     }
     goals[p.id] = now;
     if (now !== was) changes.push(`${p.name}: ${was} → ${now}`);
+
+    // Tiebreak figures only move when the source actually carries them.
+    if (found && supplies.includes("assists")) assists[p.id] = found.assists ?? 0;
+    if (found && supplies.includes("minutes")) minutes[p.id] = found.minutes ?? 0;
+    if (!found && supplies.includes("assists") && !(p.id in assists)) assists[p.id] = 0;
+    if (!found && supplies.includes("minutes") && !(p.id in minutes)) minutes[p.id] = 0;
   }
+
+  if (!supplies.includes("assists"))
+    warnings.push(`${used} carries goals only, so the assist and minute tiebreakers are from the last Fantasy Premier League update.`);
 } else {
   warnings.push("Automatic updates are failing — these goals were last set by hand. " + tried.join("; "));
 }
@@ -203,7 +222,9 @@ await writeFile(here("../goals.json"), JSON.stringify({
   frozen: false,
   sourceFailed: !list,
   warnings,
-  goals
+  goals,
+  assists,   // first tiebreaker: most combined assists
+  minutes    // second tiebreaker: most combined minutes played
 }, null, 2) + "\n");
 
 const board = players.filter(p => goals[p.id] > 0).map(p => `${p.name} ${goals[p.id]}`);

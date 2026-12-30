@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-29T10:59:24.429Z",
+  "updated": "2026-12-30T10:46:30.809Z",
   "source": "Fantasy Premier League — complete Premier League goal list, 2026/27",
   "frozen": false,
   "sourceFailed": false,
@@ -66,7 +66,7 @@
     "donnarumma": 0,
     "sesko": 0,
     "brobbey": 1,
-    "hwilson": 2,
+    "hwilson": 3,
     "gyokeres": 1,
     "gabriel": 1
   },
@@ -80,7 +80,7 @@
     "mbeumo": 1324,
     "palmer": 1438,
     "odegaard": 1383,
-    "semenyo": 765,
+    "semenyo": 855,
     "barnes": 1495,
     "sarr": 15,
     "szoboszlai": 1188,
@@ -88,8 +88,8 @@
     "rice": 1301,
     "thiago": 1174,
     "wirtz": 1340,
-    "haaland": 1519,
-    "oreilly": 581,
+    "haaland": 1609,
+    "oreilly": 671,
     "isak": 1319,
     "cunha": 883,
     "merino": 0,
@@ -99,7 +99,7 @@
     "donnarumma": 1530,
     "sesko": 76,
     "brobbey": 664,
-    "hwilson": 642,
+    "hwilson": 671,
     "gyokeres": 338,
     "gabriel": 1530
   }
